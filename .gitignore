@@ -1,0 +1,21 @@
+# Local data downloaded from OSF.
+Data/
+Materials/
+*.pdf
+*.zip
+
+# Generated reproduction artifacts.
+repro_lab/prompts/
+repro_lab/outputs/
+repro_lab/uploads/
+repro_lab/cost_estimates.json
+
+# Python/Jupyter caches.
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Local secrets and environment files.
+.env
+*.env
+

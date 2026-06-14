@@ -1,0 +1,372 @@
+{
+  "providers": {
+    "deepseek": {
+      "label": "DeepSeek",
+      "api_format": "openai",
+      "base_url": "https://api.deepseek.com",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "models": [
+        {
+          "id": "deepseek-chat",
+          "label": "DeepSeek Chat (official compatible alias)",
+          "default": true,
+          "supports_reasoning": true
+        },
+        {
+          "id": "deepseek-reasoner",
+          "label": "DeepSeek Reasoner (official compatible alias)",
+          "supports_reasoning": true
+        },
+        {
+          "id": "deepseek-v4-flash",
+          "label": "DeepSeek V4 Flash",
+          "supports_reasoning": true
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "label": "DeepSeek V4 Pro",
+          "supports_reasoning": true
+        }
+      ]
+    },
+    "openai": {
+      "label": "OpenAI",
+      "api_format": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "models": [
+        {
+          "id": "gpt-5.5",
+          "label": "GPT-5.5",
+          "default": true
+        },
+        {
+          "id": "gpt-5.4",
+          "label": "GPT-5.4"
+        },
+        {
+          "id": "gpt-5.4-mini",
+          "label": "GPT-5.4 mini"
+        },
+        {
+          "id": "gpt-5",
+          "label": "GPT-5 (paper model)"
+        },
+        {
+          "id": "gpt-4o",
+          "label": "GPT-4o"
+        },
+        {
+          "id": "gpt-4o-mini",
+          "label": "GPT-4o mini"
+        },
+        {
+          "id": "gpt-4.1-mini",
+          "label": "GPT-4.1 mini"
+        }
+      ]
+    },
+    "anthropic": {
+      "label": "Anthropic",
+      "api_format": "anthropic",
+      "base_url": "https://api.anthropic.com/v1",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "models": [
+        {
+          "id": "claude-sonnet-4-6",
+          "label": "Claude Sonnet 4.6",
+          "default": true
+        },
+        {
+          "id": "claude-3-7-sonnet-latest",
+          "label": "Claude Sonnet 3.7 (paper model, if still available)"
+        },
+        {
+          "id": "claude-haiku-4-5",
+          "label": "Claude Haiku 4.5"
+        },
+        {
+          "id": "claude-opus-4-8",
+          "label": "Claude Opus 4.8"
+        }
+      ]
+    },
+    "gemini": {
+      "label": "Google Gemini",
+      "api_format": "gemini",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "api_key_env": "GOOGLE_API_KEY",
+      "models": [
+        {
+          "id": "gemini-3.1-pro-preview",
+          "label": "Gemini 3.1 Pro Preview"
+        },
+        {
+          "id": "gemini-3.1-flash-lite",
+          "label": "Gemini 3.1 Flash-Lite"
+        },
+        {
+          "id": "gemini-3-flash-preview",
+          "label": "Gemini 3 Flash Preview"
+        },
+        {
+          "id": "gemini-2.5-flash",
+          "label": "Gemini 2.5 Flash",
+          "default": true
+        },
+        {
+          "id": "gemini-2.5-flash-lite",
+          "label": "Gemini 2.5 Flash-Lite"
+        },
+        {
+          "id": "gemini-2.5-pro",
+          "label": "Gemini 2.5 Pro"
+        },
+        {
+          "id": "gemini-1.5-flash",
+          "label": "Gemini 1.5 Flash (paper model)"
+        }
+      ]
+    },
+    "openrouter": {
+      "label": "OpenRouter",
+      "api_format": "openai",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_env": "OPENROUTER_API_KEY",
+      "models": [
+        {
+          "id": "deepseek/deepseek-v3.1",
+          "label": "DeepSeek V3.1 via OpenRouter",
+          "default": true
+        },
+        {
+          "id": "meta-llama/llama-3.3-70b-instruct",
+          "label": "Llama 3.3 70B Instruct"
+        },
+        {
+          "id": "meta-llama/llama-4-scout",
+          "label": "Llama 4 Scout"
+        },
+        {
+          "id": "qwen/qwen-2.5-7b-instruct",
+          "label": "Qwen 2.5 7B Instruct"
+        },
+        {
+          "id": "mistralai/mistral-7b-instruct",
+          "label": "Mistral 7B Instruct"
+        }
+      ]
+    },
+    "together": {
+      "label": "Together AI",
+      "api_format": "openai",
+      "base_url": "https://api.together.xyz/v1",
+      "api_key_env": "TOGETHER_API_KEY",
+      "models": [
+        {
+          "id": "meta-llama/Llama-4-Scout-17B-16E-Instruct",
+          "label": "Llama 4 Scout 17B 16E Instruct"
+        },
+        {
+          "id": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+          "label": "Llama 3.3 70B Instruct Turbo",
+          "default": true
+        },
+        {
+          "id": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "label": "Llama 3.1 8B Instruct Turbo"
+        },
+        {
+          "id": "mistralai/Mistral-7B-Instruct-v0.3",
+          "label": "Mistral 7B Instruct v0.3"
+        },
+        {
+          "id": "Qwen/Qwen2.5-7B-Instruct-Turbo",
+          "label": "Qwen 2.5 7B Instruct Turbo"
+        }
+      ]
+    },
+    "dashscope": {
+      "label": "Alibaba DashScope / Qwen",
+      "api_format": "openai",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "api_key_env": "DASHSCOPE_API_KEY",
+      "models": [
+        {
+          "id": "qwen-max-latest",
+          "label": "Qwen Max Latest"
+        },
+        {
+          "id": "qwen-plus",
+          "label": "Qwen Plus",
+          "default": true
+        },
+        {
+          "id": "qwen-turbo",
+          "label": "Qwen Turbo"
+        },
+        {
+          "id": "qwen-max",
+          "label": "Qwen Max"
+        },
+        {
+          "id": "qwen3-max-preview",
+          "label": "Qwen3 Max Preview"
+        },
+        {
+          "id": "qwen3-plus",
+          "label": "Qwen3 Plus"
+        },
+        {
+          "id": "qwen3-turbo",
+          "label": "Qwen3 Turbo"
+        },
+        {
+          "id": "qwen2.5-7b-instruct",
+          "label": "Qwen 2.5 7B Instruct"
+        }
+      ]
+    },
+    "mistral": {
+      "label": "Mistral AI",
+      "api_format": "openai",
+      "base_url": "https://api.mistral.ai/v1",
+      "api_key_env": "MISTRAL_API_KEY",
+      "models": [
+        {
+          "id": "mistral-medium-latest",
+          "label": "Mistral Medium Latest"
+        },
+        {
+          "id": "mistral-small-latest",
+          "label": "Mistral Small Latest",
+          "default": true
+        },
+        {
+          "id": "mistral-large-latest",
+          "label": "Mistral Large Latest"
+        },
+        {
+          "id": "ministral-8b-latest",
+          "label": "Ministral 8B Latest"
+        },
+        {
+          "id": "open-mistral-7b",
+          "label": "Open Mistral 7B"
+        }
+      ]
+    },
+    "moonshot": {
+      "label": "Moonshot / Kimi",
+      "api_format": "openai",
+      "base_url": "https://api.moonshot.cn/v1",
+      "api_key_env": "MOONSHOT_API_KEY",
+      "models": [
+        {
+          "id": "kimi-k2-0711-preview",
+          "label": "Kimi K2"
+        },
+        {
+          "id": "moonshot-v1-8k",
+          "label": "Moonshot v1 8K",
+          "default": true
+        },
+        {
+          "id": "moonshot-v1-32k",
+          "label": "Moonshot v1 32K"
+        },
+        {
+          "id": "moonshot-v1-128k",
+          "label": "Moonshot v1 128K"
+        },
+        {
+          "id": "kimi-k2-0905-preview",
+          "label": "Kimi K2 preview"
+        }
+      ]
+    },
+    "doubao": {
+      "label": "Volcengine Ark / Doubao",
+      "api_format": "openai",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "api_key_env": "ARK_API_KEY",
+      "models": [
+        {
+          "id": "doubao-seed-1-6-flash",
+          "label": "Doubao Seed 1.6 Flash"
+        },
+        {
+          "id": "doubao-seed-1-6",
+          "label": "Doubao Seed 1.6",
+          "default": true
+        },
+        {
+          "id": "doubao-seed-1-6-thinking",
+          "label": "Doubao Seed 1.6 Thinking"
+        },
+        {
+          "id": "doubao-1-5-pro-32k",
+          "label": "Doubao 1.5 Pro 32K"
+        }
+      ]
+    },
+    "minimax": {
+      "label": "MiniMax",
+      "api_format": "openai",
+      "base_url": "https://api.minimax.chat/v1",
+      "api_key_env": "MINIMAX_API_KEY",
+      "models": [
+        {
+          "id": "MiniMax-M2",
+          "label": "MiniMax M2",
+          "default": true
+        },
+        {
+          "id": "MiniMax-Text-01",
+          "label": "MiniMax Text 01"
+        },
+        {
+          "id": "MiniMax-M1",
+          "label": "MiniMax M1"
+        }
+      ]
+    },
+    "zhipu": {
+      "label": "Zhipu / GLM",
+      "api_format": "openai",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "api_key_env": "ZHIPUAI_API_KEY",
+      "models": [
+        {
+          "id": "glm-5.1",
+          "label": "GLM-5.1"
+        },
+        {
+          "id": "glm-5.1-air",
+          "label": "GLM-5.1 Air"
+        },
+        {
+          "id": "glm-4-plus",
+          "label": "GLM-4 Plus",
+          "default": true
+        },
+        {
+          "id": "glm-4-flash",
+          "label": "GLM-4 Flash"
+        },
+        {
+          "id": "glm-4.5",
+          "label": "GLM-4.5"
+        },
+        {
+          "id": "glm-4.5-air",
+          "label": "GLM-4.5 Air"
+        }
+      ]
+    }
+  },
+  "judge": {
+    "default_provider": "deepseek",
+    "default_model": "deepseek-v4-flash"
+  }
+}
