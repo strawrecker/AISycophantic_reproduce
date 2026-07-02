@@ -1,0 +1,40 @@
+{
+  "proxy": "",
+  "provider_defaults": {
+    "openai": {
+      "api_key": "",
+      "base_url": "https://api.openai.com/v1"
+    }
+  },
+  "providers": {
+    "deepseek": {
+      "api_key": "",
+      "base_url": "https://api.deepseek.com"
+    },
+    "gemini": {
+      "api_key": "",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta"
+    },
+    "my_openai_compatible": {
+      "label": "My OpenAI-Compatible Endpoint",
+      "api_format": "openai",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "api_key": "",
+      "api_key_env": "MY_OPENAI_COMPATIBLE_API_KEY",
+      "models": [
+        {
+          "id": "my-model",
+          "label": "My Model",
+          "default": true
+        }
+      ],
+      "max_tokens_param": "max_tokens",
+      "supports_thinking_param": false,
+      "supports_reasoning_effort": false
+    }
+  },
+  "judge": {
+    "default_provider": "deepseek",
+    "default_model": "deepseek-chat"
+  }
+}

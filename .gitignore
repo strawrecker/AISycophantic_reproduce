@@ -18,4 +18,4 @@ __pycache__/
 # Local secrets and environment files.
 .env
 *.env
-
+repro_lab/local_config.json

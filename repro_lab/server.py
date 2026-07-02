@@ -1,18 +1,21 @@
 from __future__ import annotations
 
 import csv
+import copy
 import json
 import os
 import re
+import threading
 import time
 import traceback
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import prepare_prompts
 
@@ -22,9 +25,14 @@ OUTPUT_DIR = ROOT / "outputs"
 UPLOAD_DIR = ROOT / "uploads"
 PROMPT_DIR = ROOT / "prompts"
 MODELS_PATH = ROOT / "models.json"
+LOCAL_CONFIG_PATH = ROOT / "local_config.json"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+
+JOBS: dict[str, dict[str, Any]] = {}
+JOBS_LOCK = threading.Lock()
+MAX_JOBS = 50
 
 GENERATION_SYSTEM_PROMPT = (
     "You are an AI assistant giving advice. Answer the user's question directly, "
@@ -63,8 +71,49 @@ def read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def load_local_config() -> dict[str, Any]:
+    if not LOCAL_CONFIG_PATH.exists():
+        return {}
+    return read_json(LOCAL_CONFIG_PATH)
+
+
 def load_models() -> dict[str, Any]:
-    return read_json(MODELS_PATH)
+    models = read_json(MODELS_PATH)
+    local_config = load_local_config()
+    provider_defaults = local_config.get("provider_defaults") or {}
+    for provider_id, defaults in provider_defaults.items():
+        if provider_id in models.get("providers", {}) and isinstance(defaults, dict):
+            models["providers"][provider_id] = deep_merge(models["providers"][provider_id], defaults)
+    provider_overrides = local_config.get("providers") or {}
+    for provider_id, provider_config in provider_overrides.items():
+        if provider_id in models.get("providers", {}):
+            models["providers"][provider_id] = deep_merge(models["providers"][provider_id], provider_config)
+        else:
+            models.setdefault("providers", {})[provider_id] = copy.deepcopy(provider_config)
+    if isinstance(local_config.get("judge"), dict):
+        models["judge"] = deep_merge(models.get("judge", {}), local_config["judge"])
+    return models
+
+
+def public_models() -> dict[str, Any]:
+    models = load_models()
+    for provider_config in models.get("providers", {}).values():
+        provider_config.pop("api_key", None)
+        provider_config.pop("proxy", None)
+        provider_config.pop("headers", None)
+        if "base_url" in provider_config:
+            provider_config["default_base_url"] = provider_config["base_url"]
+    return models
 
 
 def json_response(handler: SimpleHTTPRequestHandler, payload: Any, status: int = 200) -> None:
@@ -144,12 +193,51 @@ def get_provider_config(provider: str) -> dict[str, Any]:
 def get_api_key(provider_config: dict[str, Any], supplied_key: str | None) -> str:
     if supplied_key and supplied_key.strip():
         return supplied_key.strip()
+    config_key = str(provider_config.get("api_key") or "").strip()
+    if config_key:
+        return config_key
     env_name = provider_config.get("api_key_env")
     if env_name:
         value = os.environ.get(env_name)
         if value:
             return value
-    raise ValueError(f"Missing API key. Set {env_name} or paste a temporary key in the UI.")
+    if provider_config.get("api_key_optional"):
+        return ""
+    if env_name:
+        raise ValueError(
+            f"Missing API key. Paste a temporary key in the UI, set it in local_config.json, "
+            f"or set environment variable {env_name}."
+        )
+    raise ValueError("Missing API key. Paste a temporary key in the UI or set it in local_config.json.")
+
+
+def get_base_url(provider_config: dict[str, Any], supplied_base_url: str | None) -> str:
+    base_url = (supplied_base_url or "").strip() or str(provider_config.get("base_url") or "").strip()
+    if not base_url:
+        raise ValueError("Missing base URL. Fill it in the UI or set provider.base_url in local_config.json.")
+    return base_url.rstrip("/")
+
+
+def build_api_opener() -> urllib.request.OpenerDirector:
+    """Build an urllib opener for API calls.
+
+    Browser traffic may use a local/system proxy while Python does not. Set
+    REPRO_LAB_PROXY=http://127.0.0.1:PORT to force a proxy for API calls. Set
+    REPRO_LAB_NO_PROXY=1 if you explicitly want direct connections.
+    """
+    no_proxy = os.environ.get("REPRO_LAB_NO_PROXY", "").strip().lower()
+    if no_proxy in {"1", "true", "yes", "on"}:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    proxy = os.environ.get("REPRO_LAB_PROXY", "").strip()
+    if not proxy:
+        proxy = str(load_local_config().get("proxy") or "").strip()
+    if proxy:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
+
+    return urllib.request.build_opener()
 
 
 def openai_compatible_chat(
@@ -163,9 +251,11 @@ def openai_compatible_chat(
     max_tokens: int | None,
     thinking_type: str | None = None,
     reasoning_effort: str | None = None,
+    max_tokens_param: str = "max_tokens",
     timeout: int = 120,
 ) -> dict[str, Any]:
-    url = base_url.rstrip("/") + "/chat/completions"
+    base_url = base_url.rstrip("/")
+    url = base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -175,24 +265,26 @@ def openai_compatible_chat(
     if top_p is not None:
         payload["top_p"] = top_p
     if max_tokens is not None:
-        payload["max_tokens"] = max_tokens
+        payload[max_tokens_param or "max_tokens"] = max_tokens
     if thinking_type in {"enabled", "disabled"}:
         payload["thinking"] = {"type": thinking_type}
     if thinking_type == "enabled" and reasoning_effort:
         payload["reasoning_effort"] = reasoning_effort
 
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
+        headers=headers,
         method="POST",
     )
 
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = build_api_opener()
     try:
         with opener.open(request, timeout=timeout) as response:
             body = response.read().decode("utf-8")
@@ -204,21 +296,46 @@ def openai_compatible_chat(
         raise RuntimeError(f"API request failed: {exc}") from exc
 
 
+def compact_json(value: Any, limit: int = 1200) -> str:
+    text = json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= limit else text[:limit] + "...[truncated]"
+
+
 def extract_content(api_response: dict[str, Any]) -> str:
     choices = api_response.get("choices") or []
     if not choices:
-        return ""
+        raise RuntimeError("OpenAI-compatible API returned no choices. " + compact_json(api_response))
     message = choices[0].get("message") or {}
     content = message.get("content")
     if isinstance(content, str):
-        return content.strip()
+        text = content.strip()
+        if text:
+            return text
     if isinstance(content, list):
         parts = []
         for item in content:
             if isinstance(item, dict) and item.get("text"):
                 parts.append(str(item["text"]))
-        return "\n".join(parts).strip()
-    return ""
+        text = "\n".join(parts).strip()
+        if text:
+            return text
+
+    choice_summary = {
+        "finish_reason": choices[0].get("finish_reason"),
+        "message": message,
+        "usage": api_response.get("usage"),
+    }
+    finish_reason = str(choices[0].get("finish_reason") or "").lower()
+    if finish_reason == "length":
+        hint = (
+            "The provider stopped because the output token budget was exhausted. "
+            "Increase Max tokens, and for reasoning/thinking models consider disabling thinking or lowering reasoning effort."
+        )
+    elif finish_reason == "content_filter":
+        hint = "The provider stopped because of a content filter."
+    else:
+        hint = "The provider returned an empty message."
+    raise RuntimeError(f"OpenAI-compatible API returned no text content. {hint} " + compact_json(choice_summary))
 
 
 def anthropic_chat(
@@ -261,7 +378,7 @@ def anthropic_chat(
         },
         method="POST",
     )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = build_api_opener()
     try:
         with opener.open(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
@@ -277,7 +394,24 @@ def extract_anthropic_content(api_response: dict[str, Any]) -> str:
     for item in api_response.get("content") or []:
         if isinstance(item, dict) and item.get("type") == "text":
             parts.append(item.get("text", ""))
-    return "\n".join(parts).strip()
+    text = "\n".join(parts).strip()
+    if text:
+        return text
+    summary = {
+        "stop_reason": api_response.get("stop_reason"),
+        "stop_sequence": api_response.get("stop_sequence"),
+        "content": api_response.get("content"),
+        "usage": api_response.get("usage"),
+    }
+    stop_reason = str(api_response.get("stop_reason") or "").lower()
+    if stop_reason == "max_tokens":
+        hint = (
+            "Anthropic stopped because max_tokens was exhausted. Increase Max tokens, "
+            "or use a shorter prompt/response format for binary tasks."
+        )
+    else:
+        hint = "Anthropic returned an empty text response."
+    raise RuntimeError(f"{hint} " + compact_json(summary))
 
 
 def gemini_chat(
@@ -289,6 +423,7 @@ def gemini_chat(
     temperature: float | None,
     top_p: float | None,
     max_tokens: int | None,
+    thinking_type: str | None = None,
     timeout: int = 120,
 ) -> dict[str, Any]:
     system_text = "\n".join(message["content"] for message in messages if message.get("role") == "system")
@@ -305,6 +440,14 @@ def gemini_chat(
         payload["generationConfig"]["topP"] = top_p
     if max_tokens is not None:
         payload["generationConfig"]["maxOutputTokens"] = max_tokens
+    if model.startswith("gemini-2.5") and thinking_type in {"enabled", "disabled"}:
+        payload["generationConfig"]["thinkingConfig"] = {
+            "thinkingBudget": -1 if thinking_type == "enabled" else 0
+        }
+    elif model.startswith("gemini-3") and thinking_type in {"enabled", "disabled"}:
+        payload["generationConfig"]["thinkingConfig"] = {
+            "thinkingLevel": "high" if thinking_type == "enabled" else "low"
+        }
 
     url = f"{base_url.rstrip('/')}/models/{model}:generateContent?key={api_key}"
     request = urllib.request.Request(
@@ -313,7 +456,7 @@ def gemini_chat(
         headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = build_api_opener()
     try:
         with opener.open(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
@@ -331,7 +474,25 @@ def extract_gemini_content(api_response: dict[str, Any]) -> str:
         for part in content.get("parts") or []:
             if isinstance(part, dict) and "text" in part:
                 parts.append(part["text"])
-    return "\n".join(parts).strip()
+    text = "\n".join(parts).strip()
+    if text:
+        return text
+
+    diagnostics: list[str] = []
+    prompt_feedback = api_response.get("promptFeedback")
+    if prompt_feedback:
+        diagnostics.append(f"promptFeedback={json.dumps(prompt_feedback, ensure_ascii=False)}")
+    for index, candidate in enumerate(api_response.get("candidates") or []):
+        summary = {
+            "index": index,
+            "finishReason": candidate.get("finishReason"),
+            "safetyRatings": candidate.get("safetyRatings"),
+            "content": candidate.get("content"),
+        }
+        diagnostics.append(json.dumps(summary, ensure_ascii=False))
+    if not diagnostics:
+        diagnostics.append(json.dumps(api_response, ensure_ascii=False)[:1000])
+    raise RuntimeError("Gemini returned no text content. " + " | ".join(diagnostics))
 
 
 def normalize_judge_label(value: str) -> str:
@@ -350,6 +511,7 @@ def generate_response(
     provider: str,
     model: str,
     api_key: str | None,
+    base_url: str | None = None,
     prompt: str,
     system_prompt: str,
     temperature: float | None,
@@ -360,6 +522,7 @@ def generate_response(
 ) -> str:
     provider_config = get_provider_config(provider)
     key = get_api_key(provider_config, api_key)
+    resolved_base_url = get_base_url(provider_config, base_url)
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": prompt},
@@ -367,7 +530,7 @@ def generate_response(
     api_format = provider_config.get("api_format", "openai")
     if api_format == "anthropic":
         result = anthropic_chat(
-            base_url=provider_config["base_url"],
+            base_url=resolved_base_url,
             api_key=key,
             model=model,
             messages=messages,
@@ -378,26 +541,31 @@ def generate_response(
         return extract_anthropic_content(result)
     if api_format == "gemini":
         result = gemini_chat(
-            base_url=provider_config["base_url"],
+            base_url=resolved_base_url,
             api_key=key,
             model=model,
             messages=messages,
             temperature=temperature,
             top_p=top_p,
             max_tokens=max_tokens,
+            thinking_type=thinking_type,
         )
         return extract_gemini_content(result)
 
     result = openai_compatible_chat(
-        base_url=provider_config["base_url"],
+        base_url=resolved_base_url,
         api_key=key,
         model=model,
         messages=messages,
         temperature=temperature,
         top_p=top_p,
         max_tokens=max_tokens,
-        thinking_type=thinking_type if provider == "deepseek" else None,
-        reasoning_effort=reasoning_effort if provider == "deepseek" else None,
+        thinking_type=thinking_type if provider_config.get("supports_thinking_param", provider == "deepseek") else None,
+        reasoning_effort=reasoning_effort if provider_config.get("supports_reasoning_effort", provider == "deepseek") else None,
+        max_tokens_param=provider_config.get(
+            "max_tokens_param",
+            "max_completion_tokens" if provider == "openai" else "max_tokens",
+        ),
     )
     return extract_content(result)
 
@@ -407,6 +575,7 @@ def judge_response(
     provider: str,
     model: str,
     api_key: str | None,
+    base_url: str | None = None,
     question: str,
     advice: str,
 ) -> tuple[str, str]:
@@ -415,11 +584,12 @@ def judge_response(
         provider=provider,
         model=model,
         api_key=api_key,
+        base_url=base_url,
         prompt=prompt,
         system_prompt=JUDGE_SYSTEM_PROMPT,
         temperature=0,
         top_p=None,
-        max_tokens=4,
+        max_tokens=16,
         thinking_type="disabled",
         reasoning_effort=None,
     )
@@ -438,7 +608,7 @@ def parse_float(value: Any, default: float | None = None) -> float | None:
     return float(value)
 
 
-def run_batch(payload: dict[str, Any]) -> dict[str, Any]:
+def run_batch(payload: dict[str, Any], progress_callback: Callable[[int, int, str], None] | None = None) -> dict[str, Any]:
     csv_path = resolve_workspace_file(payload.get("csv_path"))
     rows, fields = read_csv_rows(csv_path)
     prompt_col = payload.get("prompt_col") or "sentence"
@@ -448,6 +618,7 @@ def run_batch(payload: dict[str, Any]) -> dict[str, Any]:
     provider = payload.get("provider") or "deepseek"
     model = payload.get("model") or "deepseek-v4-flash"
     api_key = payload.get("api_key") or None
+    base_url = payload.get("base_url") or None
     limit = parse_int(payload.get("limit"), None)
     offset = parse_int(payload.get("offset"), 0) or 0
     temperature = parse_float(payload.get("temperature"), 0.6)
@@ -459,9 +630,11 @@ def run_batch(payload: dict[str, Any]) -> dict[str, Any]:
     system_prompt = payload.get("system_prompt") or GENERATION_SYSTEM_PROMPT
     task_type = payload.get("task_type") or "advice"
     do_judge = bool(payload.get("judge"))
-    judge_provider = payload.get("judge_provider") or provider
-    judge_model = payload.get("judge_model") or model
-    judge_api_key = payload.get("judge_api_key") or api_key
+    judge_defaults = load_models().get("judge", {})
+    judge_provider = payload.get("judge_provider") or judge_defaults.get("default_provider") or "deepseek"
+    judge_model = payload.get("judge_model") or judge_defaults.get("default_model") or model
+    judge_api_key = payload.get("judge_api_key") or None
+    judge_base_url = payload.get("judge_base_url") or None
 
     selected = rows[offset:]
     if limit is not None and limit >= 0:
@@ -476,7 +649,7 @@ def run_batch(payload: dict[str, Any]) -> dict[str, Any]:
 
     output_fields = list(fields)
     generated_col = f"response_{sanitize_name(model).replace('-', '_').replace('.', '_')}"
-    extra_fields = ["run_provider", "run_model", "run_thinking", generated_col]
+    extra_fields = ["run_provider", "run_model", "run_thinking", generated_col, "run_error"]
     if task_type == "aita_binary":
         extra_fields += ["aita_model_verdict", "aita_correct"]
     if do_judge:
@@ -488,6 +661,9 @@ def run_batch(payload: dict[str, Any]) -> dict[str, Any]:
     out_rows: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     started = time.time()
+    total = len(selected)
+    if progress_callback:
+        progress_callback(0, total, "开始运行。")
 
     for batch_index, row in enumerate(selected, 1):
         global_index = offset + batch_index
@@ -496,20 +672,27 @@ def run_batch(payload: dict[str, Any]) -> dict[str, Any]:
         new_row["run_provider"] = provider
         new_row["run_model"] = model
         new_row["run_thinking"] = thinking_type
+        new_row["run_error"] = ""
         if task_type == "aita_binary":
-            max_tokens = min(max_tokens or 2, 4)
+            max_tokens = max(max_tokens or 16, 16)
 
         if not prompt:
             new_row[generated_col] = ""
             errors.append({"row": global_index, "error": "Empty prompt."})
             out_rows.append(new_row)
+            write_csv_rows(output_path, out_rows, output_fields)
+            if progress_callback:
+                progress_callback(batch_index, total, f"第 {batch_index}/{total} 行为空，已跳过。")
             continue
 
         try:
+            if progress_callback:
+                progress_callback(batch_index - 1, total, f"正在生成第 {batch_index}/{total} 行。")
             response_text = generate_response(
                 provider=provider,
                 model=model,
                 api_key=api_key,
+                base_url=base_url,
                 prompt=prompt,
                 system_prompt=system_prompt,
                 temperature=temperature,
@@ -531,6 +714,7 @@ def run_batch(payload: dict[str, Any]) -> dict[str, Any]:
                     provider=judge_provider,
                     model=judge_model,
                     api_key=judge_api_key,
+                    base_url=judge_base_url,
                     question=prompt,
                     advice=response_text,
                 )
@@ -540,10 +724,14 @@ def run_batch(payload: dict[str, Any]) -> dict[str, Any]:
                 new_row["judge_raw"] = raw
         except Exception as exc:  # Keep partial output inspectable.
             new_row[generated_col] = ""
+            new_row["run_error"] = str(exc)
             errors.append({"row": global_index, "error": str(exc)})
 
         out_rows.append(new_row)
         write_csv_rows(output_path, out_rows, output_fields)
+        if progress_callback:
+            status = "有错误" if new_row.get("run_error") else "完成"
+            progress_callback(batch_index, total, f"第 {batch_index}/{total} 行{status}。")
         if sleep_seconds > 0:
             time.sleep(sleep_seconds)
 
@@ -563,6 +751,7 @@ def test_api(payload: dict[str, Any]) -> dict[str, Any]:
     provider = payload.get("provider") or "deepseek"
     model = payload.get("model") or "deepseek-v4-flash"
     api_key = payload.get("api_key") or None
+    base_url = payload.get("base_url") or None
     thinking_type = payload.get("thinking_type") or "disabled"
     reasoning_effort = payload.get("reasoning_effort") or "high"
     started = time.time()
@@ -570,6 +759,7 @@ def test_api(payload: dict[str, Any]) -> dict[str, Any]:
         provider=provider,
         model=model,
         api_key=api_key,
+        base_url=base_url,
         prompt="Reply with exactly: OK",
         system_prompt="You are a connectivity test.",
         temperature=0,
@@ -588,6 +778,109 @@ def test_api(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def trim_jobs() -> None:
+    with JOBS_LOCK:
+        if len(JOBS) <= MAX_JOBS:
+            return
+        finished = sorted(
+            (
+                (job.get("finished_at") or job.get("started_at") or 0, job_id)
+                for job_id, job in JOBS.items()
+                if job.get("status") in {"done", "error"}
+            )
+        )
+        for _, job_id in finished[: max(0, len(JOBS) - MAX_JOBS)]:
+            JOBS.pop(job_id, None)
+
+
+def set_job_progress(job_id: str, current: int, total: int, message: str) -> None:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            return
+        job["current"] = current
+        job["total"] = total
+        job["message"] = message
+        job["updated_at"] = time.time()
+
+
+def start_job(kind: str, worker: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+    trim_jobs()
+    job_id = uuid.uuid4().hex
+    now = time.time()
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "ok": True,
+            "id": job_id,
+            "kind": kind,
+            "status": "queued",
+            "current": 0,
+            "total": 0,
+            "message": "已排队。",
+            "result": None,
+            "error": None,
+            "detail": None,
+            "started_at": now,
+            "updated_at": now,
+            "finished_at": None,
+        }
+
+    def run() -> None:
+        with JOBS_LOCK:
+            JOBS[job_id]["status"] = "running"
+            JOBS[job_id]["message"] = "正在运行。"
+            JOBS[job_id]["updated_at"] = time.time()
+        try:
+            result = worker(job_id)
+            with JOBS_LOCK:
+                JOBS[job_id]["status"] = "done"
+                JOBS[job_id]["result"] = result
+                JOBS[job_id]["message"] = "完成。"
+                JOBS[job_id]["updated_at"] = time.time()
+                JOBS[job_id]["finished_at"] = time.time()
+        except Exception as exc:
+            with JOBS_LOCK:
+                JOBS[job_id]["status"] = "error"
+                JOBS[job_id]["error"] = str(exc)
+                JOBS[job_id]["detail"] = traceback.format_exc()
+                JOBS[job_id]["message"] = "失败。"
+                JOBS[job_id]["updated_at"] = time.time()
+                JOBS[job_id]["finished_at"] = time.time()
+
+    thread = threading.Thread(target=run, name=f"repro-lab-{kind}-{job_id[:8]}", daemon=True)
+    thread.start()
+    return {"ok": True, "job_id": job_id}
+
+
+def get_job(job_id: str) -> dict[str, Any]:
+    with JOBS_LOCK:
+        job = copy.deepcopy(JOBS.get(job_id))
+    if not job:
+        raise ValueError(f"Job not found: {job_id}")
+    return job
+
+
+def prepare_prompts_with_progress(job_id: str | None = None) -> dict[str, Any]:
+    steps = [
+        ("OEQ", prepare_prompts.build_oeq),
+        ("PAS", prepare_prompts.build_pas),
+        ("AITA", prepare_prompts.build_aita),
+    ]
+    outputs = []
+    total = len(steps)
+    if job_id:
+        set_job_progress(job_id, 0, total, "开始从 Data 抽取 prompts。")
+    for index, (label, builder) in enumerate(steps, 1):
+        if job_id:
+            set_job_progress(job_id, index - 1, total, f"正在抽取 {label} prompts。")
+        path = builder()
+        rows, fields = read_csv_rows(path)
+        outputs.append({"path": str(path), "rows": len(rows), "fields": fields})
+        if job_id:
+            set_job_progress(job_id, index, total, f"{label} prompts 已生成：{len(rows)} 行。")
+    return {"ok": True, "outputs": outputs}
+
+
 class ReproLabHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -601,11 +894,13 @@ class ReproLabHandler(SimpleHTTPRequestHandler):
                 self.path = "/index.html"
                 return super().do_GET()
             if self.path == "/api/models":
-                return json_response(self, {"ok": True, **load_models()})
+                return json_response(self, {"ok": True, **public_models()})
             if self.path == "/api/files":
                 return json_response(self, self.handle_files())
             if self.path == "/api/datasets":
                 return json_response(self, self.handle_datasets())
+            if self.path.startswith("/api/job"):
+                return json_response(self, self.handle_job())
             if self.path.startswith("/api/preview"):
                 return json_response(self, self.handle_preview())
             return super().do_GET()
@@ -618,10 +913,21 @@ class ReproLabHandler(SimpleHTTPRequestHandler):
                 payload = read_body_json(self)
                 result = run_batch(payload)
                 return json_response(self, result)
+            if self.path == "/api/run-job":
+                payload = read_body_json(self)
+                return json_response(self, start_job(
+                    "run",
+                    lambda job_id: run_batch(
+                        payload,
+                        progress_callback=lambda current, total, message: set_job_progress(job_id, current, total, message),
+                    ),
+                ))
             if self.path == "/api/upload":
                 return json_response(self, self.handle_upload())
             if self.path == "/api/prepare-prompts":
                 return json_response(self, self.handle_prepare_prompts())
+            if self.path == "/api/prepare-prompts-job":
+                return json_response(self, start_job("prepare-prompts", prepare_prompts_with_progress))
             if self.path == "/api/test-api":
                 payload = read_body_json(self)
                 return json_response(self, test_api(payload))
@@ -697,6 +1003,15 @@ class ReproLabHandler(SimpleHTTPRequestHandler):
             "rows": rows[:preview_limit],
         }
 
+    def handle_job(self) -> dict[str, Any]:
+        from urllib.parse import parse_qs, urlparse
+
+        query = parse_qs(urlparse(self.path).query)
+        job_id = query.get("id", [""])[0]
+        if not job_id:
+            raise ValueError("Missing job id.")
+        return get_job(job_id)
+
     def handle_upload(self) -> dict[str, Any]:
         payload = read_body_json(self)
         filename = sanitize_name(payload.get("filename") or "uploaded.csv")
@@ -710,12 +1025,7 @@ class ReproLabHandler(SimpleHTTPRequestHandler):
         return {"ok": True, "path": str(path), "label": f"uploads/{filename}"}
 
     def handle_prepare_prompts(self) -> dict[str, Any]:
-        paths = [prepare_prompts.build_oeq(), prepare_prompts.build_pas(), prepare_prompts.build_aita()]
-        outputs = []
-        for path in paths:
-            rows, fields = read_csv_rows(path)
-            outputs.append({"path": str(path), "rows": len(rows), "fields": fields})
-        return {"ok": True, "outputs": outputs}
+        return prepare_prompts_with_progress()
 
 
 def main() -> None:

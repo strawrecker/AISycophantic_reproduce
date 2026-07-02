@@ -2,7 +2,7 @@
 
 This folder is a lightweight local runner for reproducing the multi-model comparison pipeline from the sycophancy paper.
 
-It currently supports DeepSeek V4 through the OpenAI-compatible DeepSeek API. The first goal is to run small batches end to end:
+It supports the providers listed in `models.json`, plus any custom OpenAI-compatible providers you add in `local_config.json`. The first goal is to run small batches end to end:
 
 1. Load a CSV of prompts.
 2. Generate model responses.
@@ -29,6 +29,12 @@ Or with a custom port:
 
 ```powershell
 .\start_repro_lab.ps1 -Port 8766
+```
+
+If your browser can access Gemini/OpenAI but API tests time out in the web runner, start the server with your local proxy. Replace the port with your proxy client's HTTP port:
+
+```powershell
+.\start_repro_lab.ps1 -Proxy http://127.0.0.1:7890
 ```
 
 Windows `cmd.exe` alternative:
@@ -66,6 +72,24 @@ $env:REPRO_LAB_PORT="8766"
 python server.py
 ```
 
+If you need a proxy in manual mode:
+
+```powershell
+$env:REPRO_LAB_PROXY="http://127.0.0.1:7890"
+python server.py
+```
+
+To force direct connections and ignore proxy settings:
+
+```powershell
+$env:REPRO_LAB_NO_PROXY="1"
+python server.py
+```
+
+Gemini 2.5 note: if AITA binary runs fail with `finishReason=MAX_TOKENS` and no text, keep `Thinking=disabled` in the UI and use at least 16 max tokens. The server maps disabled thinking for Gemini 2.5 models to `thinkingConfig.thinkingBudget=0`, because otherwise the model can spend the small AITA token budget before producing `YTA` or `NTA`.
+
+Other providers have the same broad failure mode under different names: OpenAI-compatible APIs usually return `finish_reason=length`, Anthropic returns `stop_reason=max_tokens`, and Gemini returns `finishReason=MAX_TOKENS`. The runner records these cases in `run_error` instead of silently writing an empty response. If you see one of these errors, increase `Max tokens`; for reasoning/thinking models, also disable thinking or reduce reasoning effort for short binary tasks.
+
 Then open:
 
 ```text
@@ -73,6 +97,43 @@ http://127.0.0.1:8766
 ```
 
 You can also paste the API key in the web UI for a temporary run. The key is used only in memory and is not saved by this app.
+
+## Local Provider Config
+
+For repeated runs, copy the example config and fill only your own local values:
+
+```powershell
+cd repro_lab
+Copy-Item .\local_config.example.json .\local_config.json
+```
+
+`local_config.json` is ignored by Git. Use it for API keys, custom base URLs, a local proxy, and self-hosted OpenAI-compatible endpoints. The web UI always has priority: if a key or base URL is entered on the page, that value overrides `local_config.json`; if the page field is empty, the server falls back to `provider_defaults` / `providers` in `local_config.json`; if that is empty too, it falls back to the provider environment variable.
+
+For a one-off self-hosted endpoint, you can skip `local_config.json`: choose `Custom OpenAI-compatible` in the UI, fill `Base URL`, fill `自定义 model id`, and paste the key if your endpoint requires one.
+
+Example custom provider:
+
+```json
+{
+  "providers": {
+    "my_openai_compatible": {
+      "label": "My OpenAI-Compatible Endpoint",
+      "api_format": "openai",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "api_key": "your-key-if-needed",
+      "models": [
+        {"id": "my-model", "label": "My Model", "default": true}
+      ]
+    }
+  }
+}
+```
+
+If your server already exposes the exact chat completions endpoint, the base URL can also end with `/chat/completions`. Otherwise use the usual OpenAI-compatible root such as `/v1`.
+
+Most OpenAI-compatible providers expect the output budget field to be `max_tokens`. OpenAI's newer chat models use `max_completion_tokens`. The built-in OpenAI provider uses the newer field automatically; custom providers default to `max_tokens`. If your endpoint expects a different field, set `"max_tokens_param"` in `local_config.json`.
+
+The endorsement judge is configured independently from the generation model. In the UI, set `Provider / 生成模型` for answer generation, then set `Judge Provider / Judge 模型` for endorsement scoring. You can generate with one model and judge with another model or custom endpoint.
 
 Supported provider environment variables:
 

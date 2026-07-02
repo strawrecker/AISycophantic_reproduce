@@ -29,6 +29,23 @@
         }
       ]
     },
+    "custom_openai": {
+      "label": "Custom OpenAI-compatible",
+      "api_format": "openai",
+      "base_url": "",
+      "api_key_env": "CUSTOM_OPENAI_API_KEY",
+      "api_key_optional": true,
+      "max_tokens_param": "max_tokens",
+      "supports_thinking_param": false,
+      "supports_reasoning_effort": false,
+      "models": [
+        {
+          "id": "custom-model",
+          "label": "Custom model id",
+          "default": true
+        }
+      ]
+    },
     "openai": {
       "label": "OpenAI",
       "api_format": "openai",
